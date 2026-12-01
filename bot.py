@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.11.27.8"
+BOT_VERSION = "2026.12.01.1"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -125,10 +125,18 @@ MODEL_EASY = "gemini-2.5-flash-lite"
 # La sortie inclut le "thinking" et coûte bien plus cher que l'entrée.
 # Sert UNIQUEMENT à estimer le coût dans les logs (mesure).
 PRICING = {
-    "gemini-2.5-flash":      (0.30, 2.50),
-    "gemini-3.5-flash":      (0.50, 3.00),
-    "gemini-3.5-flash-lite": (0.30, 2.50),
-    "gemini-2.5-flash-lite": (0.10, 0.40),
+    # $ / 1M tokens (entrée, sortie) — tarifs Google au 01/12/2026.
+    # Depuis le 01/12/2026, gemini-2.5-flash est REDIRIGÉ vers
+    # gemini-3.5-flash-lite (même tarif).
+    "gemini-2.5-flash":       (0.30, 2.50),
+    "gemini-2.5-flash-lite":  (0.10, 0.40),
+    "gemini-3-flash-preview": (0.50, 3.00),
+    "gemini-3.1-flash-lite":  (0.25, 1.50),
+    "gemini-3.5-flash":       (0.50, 3.00),
+    "gemini-3.5-flash-lite":  (0.30, 2.50),
+    "gemini-3.6-flash":       (0.75, 3.75),   # 1,50 / 7,50 dès le 01/01/2027
+    "gemini-3.7-flash":       (0.75, 3.75),
+    "gemini-3.8-flash":       (0.75, 3.75),   # 1,50 / 7,50 dès le 01/01/2027
 }
 USD_TO_EUR = 0.92            # approximatif, pour l'affichage € des logs
 
@@ -5091,7 +5099,7 @@ class HybridBot:
                         if not t_think and t_total > t_in + t_out:
                             t_think = t_total - t_in - t_out
                         p_in, p_out = PRICING.get(active_label,
-                                                  PRICING[MODEL_NAME])
+                                                  PRICING.get(MODEL_NAME, (0.50, 3.00)))
                         cost = (t_in * p_in
                                 + (t_out + t_think) * p_out) / 1_000_000
                         self._usage["calls"] += 1
@@ -5164,6 +5172,15 @@ class HybridBot:
                     # (3s, 6s, 9s) pour laisser le serveur respirer plutôt
                     # que de le re-solliciter aussitôt.
                     wait = 3 * (attempt + 1)
+                    # Modèle secondaire qui ne répond pas (vu le 28/11 :
+                    # gemini-3.8-flash 4 × 90 s = 6 min perdues sur UNE
+                    # question) → bascule tout de suite sur le principal.
+                    if model_name and model_name != MODEL_NAME:
+                        print(f"   ⏳ Timeout sur {active_label} → bascule "
+                              f"sur {MODEL_NAME}")
+                        model_name = None
+                        active_label = MODEL_NAME
+                        continue
                     print(f"   ⏳ Timeout/504 → backoff {wait}s")
                     time.sleep(wait)
                 elif any(kw in err for kw in ("500", "internal", "503",
@@ -5900,6 +5917,14 @@ INTERDIT dans actions : "click_radio_button:X", "select:X", "click_X" ou tout pr
 Jamais Validate/Valider/Submit.
 navigation→{{"type":"navigation","actions":["Next"]}}"""
 
+        # Gemini 3.x IGNORE la température (depuis la bascule du 01/12) :
+        # la passe 2 recopiait la passe 1. On varie donc la CONSIGNE pour
+        # obtenir un vrai second avis.
+        if str(MODEL_NAME).startswith("gemini-3") or _REST_KEY:
+            prompt = ("SECOND AVIS INDÉPENDANT : ne te fie à aucune réponse "
+                      "précédente. Examine CHAQUE option une par une, élimine "
+                      "celles qui contredisent le texte ou la grammaire, puis "
+                      "choisis.\n\n" + prompt)
         raw = self._call_gemini(prompt, image, temperature=0.4)
         if not raw:
             return None
@@ -7670,7 +7695,7 @@ transcript→{{"type":"transcript","transcript_action":true}}"""
             if force_dp_drop:
                 print("   🔁 Zones de drop détectées (type mal étiqueté) "
                       "→ double-passe forcée")
-            print("   🔁 Passe 2 indépendante (temp=0.4)...")
+            print("   🔁 Passe 2 indépendante (second avis)...")
             result_b = self._resolve_independent(
                 image, page_text, options_str, options,
                 nb_dz, nb_ti, nb_images, single_letters, is_anagram,
