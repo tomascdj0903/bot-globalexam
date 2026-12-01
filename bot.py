@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.01.1"
+BOT_VERSION = "2026.12.01.2"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -11931,6 +11931,60 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
         return out;
     """
 
+    _JS_MODULE_HEADERS = r"""
+        // En-têtes de modules : « MODULE 4 … 3 / 12 activities ».
+        // Renvoie [élément cliquable, fait, total, texte] dans l'ordre.
+        const out = [];
+        for (const h of document.querySelectorAll('button, [role=button], div')) {
+            const t = (h.innerText || '').replace(/\s+/g, ' ').trim();
+            if (!/^module\s+\d+/i.test(t) || t.length > 160) continue;
+            const m = t.match(/(\d+)\s*\/\s*(\d+)\s*activit/i);
+            if (!m) continue;
+            if (h.closest('aside, nav')) continue;
+            // garder l'élément le plus profond (pas ses parents)
+            if ([...h.querySelectorAll('button, [role=button], div')].some(
+                    c => /^module\s+\d+/i.test((c.innerText || '').trim()) &&
+                         /activit/i.test(c.innerText || ''))) continue;
+            const clk = h.closest('button, [role=button]') || h;
+            out.push([clk, +m[1], +m[2], t.slice(0, 60)]);
+        }
+        return out;
+    """
+
+    def _open_next_unfinished_module(self) -> bool:
+        """Si au moins un module est terminé et qu'un autre ne l'est pas,
+        ouvre le 1er module non terminé (flèche) puis clique son
+        « Continue ». N'agit que sur la page du parcours."""
+        try:
+            heads = self.driver.execute_script(self._JS_MODULE_HEADERS) or []
+        except WebDriverException:
+            return False
+        if not heads:
+            return False
+        todo = [h for h in heads if h[1] < h[2]]
+        done = [h for h in heads if h[1] >= h[2]]
+        if not todo or not (done or getattr(self, "_module_just_finished",
+                                            False)):
+            return False
+        self._module_just_finished = False
+        el, a, b, txt = todo[0]
+        # Déjà un « Continue » dans un module non terminé ? → lui.
+        if self._click_path_continue(wait=0):
+            return True
+        print(f"   📂 Module suivant : « {txt} » ({a}/{b}) → ouverture")
+        for _ in range(2):              # 2e clic si le 1er l'a REFERMÉ
+            try:
+                self.driver.execute_script(
+                    "arguments[0].scrollIntoView({block:'center'});"
+                    "arguments[0].click();", el)
+            except WebDriverException:
+                return False
+            time.sleep(2.5)
+            if self._click_path_continue(wait=3):
+                return True
+        print("   ⚠️ Module suivant ouvert mais pas de « Continue » trouvé")
+        return False
+
     def _expand_modules_for_continue(self) -> bool:
         """Déroule chaque module replié et cherche le « Continue » blanc
         du panneau violet après chaque dépliage."""
@@ -12000,6 +12054,12 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
             except WebDriverException:
                 pass
             return False
+
+        # ── MODULE SUIVANT : le module affiché est fini (tout vert) → on
+        # déroule le 1er module NON terminé et on clique son « Continue ».
+        # Avant : le bot cliquait un exo vert au hasard du module fini.
+        if self._open_next_unfinished_module():
+            return True
 
         # ── PANNEAU VIOLET « Continue » (nouvelle interface) ─────────
         if self._click_path_continue(wait=0):
@@ -12422,6 +12482,14 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                 "arguments[0].scrollIntoView({block:'center'});"
                 "arguments[0].click();", el)
             print(f"   🏁 Fin d'activité : clic « {label} »")
+            if "module" in label.lower():
+                # Fin de MODULE : le site rejoue une animation / recharge le
+                # parcours. On attend 15 s SANS rien toucher (ni refresh, ni
+                # clic) avant de chercher le module suivant.
+                print("   ⏳ Fin de module → attente 15 s (animation)")
+                time.sleep(15)
+                self.last_refresh_time = time.time()   # pas de refresh juste après
+                self._module_just_finished = True
             return True
         except WebDriverException:
             return False
