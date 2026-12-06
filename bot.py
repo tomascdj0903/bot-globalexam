@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.06.1"
+BOT_VERSION = "2026.12.06.2"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -635,6 +635,73 @@ def _prune_old_reports(keep_errors: int = 40, keep_diag: int = 12) -> None:
             continue
         for old in items[:-keep] if len(items) > keep else []:
             shutil.rmtree(os.path.join(d, old), ignore_errors=True)
+
+
+# ── PARTAGE DES RAPPORTS (Supabase, écriture seule) ──────────────────
+# Chaque PC qui lance le bot envoie ses erreurs (et le journal à chaque fin
+# d'activité) dans une base commune, pour les analyser toutes ensemble.
+# Clé PUBLIQUE en écriture seule : impossible de lire, modifier ou effacer
+# les rapports avec elle. Pour couper l'envoi : créer un fichier
+# « pas_de_partage.txt » dans le dossier du bot.
+SHARE_URL = "https://vnnmagstargwettizywm.supabase.co"
+SHARE_KEY = "sb_publishable_GVs-HwWxbzwIn_yj2s3GOg_fXKRixk-"
+_SECRET_RX = re.compile(
+    r"AIza[\w-]{20,}|AQ\.[\w.-]{20,}|sb_(?:secret|publishable)_[\w-]+|"
+    r"sk-[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|"
+    r"[\w.+-]+@[\w-]+\.[\w.]+")
+
+
+def _share_enabled() -> bool:
+    return not os.path.exists(os.path.join(_project_dir(),
+                                           "pas_de_partage.txt"))
+
+
+def _pc_name() -> str:
+    import platform
+    n = platform.node() or os.environ.get("COMPUTERNAME") or "PC"
+    return re.sub(r"[^\w-]", "_", n)[:60] or "PC"
+
+
+def _share_report(kind: str, fields: dict, capture: str | None = None) -> None:
+    """Envoie un rapport en arrière-plan (ne bloque jamais le bot)."""
+    if not _share_enabled():
+        return
+
+    def _send():
+        import urllib.request
+        hdr = {"apikey": SHARE_KEY, "Authorization": f"Bearer {SHARE_KEY}"}
+        pc = _pc_name()
+        row = {"kind": kind, "pc": pc, "bot_version": BOT_VERSION}
+        for k, lim in (("langue", 10), ("type_exo", 40), ("url", 400),
+                       ("contexte", 20000), ("journal", 60000)):
+            v = fields.get(k)
+            if v is not None:
+                row[k] = _SECRET_RX.sub("[masqué]", str(v))[-lim:]
+        try:
+            if capture and os.path.exists(capture):
+                im = Image.open(capture).convert("RGB")
+                im.thumbnail((1600, 1600))
+                buf = io.BytesIO()
+                im.save(buf, "JPEG", quality=70)
+                path = f"{pc}/{time.strftime('%Y-%m-%d_%H-%M-%S')}.jpg"
+                urllib.request.urlopen(urllib.request.Request(
+                    f"{SHARE_URL}/storage/v1/object/bot-captures/{path}",
+                    data=buf.getvalue(), method="POST",
+                    headers={**hdr, "Content-Type": "image/jpeg"}),
+                    timeout=20).read()
+                row["capture_path"] = path
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            urllib.request.urlopen(urllib.request.Request(
+                f"{SHARE_URL}/rest/v1/bot_rapports",
+                data=json.dumps(row).encode("utf-8"), method="POST",
+                headers={**hdr, "Content-Type": "application/json",
+                         "Prefer": "return=minimal"}), timeout=20).read()
+        except Exception:  # noqa: BLE001
+            pass
+
+    threading.Thread(target=_send, daemon=True).start()
 
 
 # ── NOTIFICATION IPHONE (ntfy) ────────────────────────────────────────
@@ -9497,6 +9564,13 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                 with open(os.path.join(folder, "journal.txt"), "w",
                           encoding="utf-8") as f:
                     f.write(sys.stdout.recent())
+            _share_report("erreur", {
+                "langue": self.langue, "url": url,
+                "type_exo": res.get("exercise_type") or res.get("type"),
+                "contexte": "\n".join(lines),
+                "journal": (sys.stdout.recent()
+                            if isinstance(sys.stdout, _LogTee) else "")},
+                capture=os.path.join(folder, "capture.png"))
         except OSError as e:
             print(f"   ⚠️ Rapport d'erreur non enregistré : {e}")
             return
@@ -12521,6 +12595,9 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                 "arguments[0].scrollIntoView({block:'center'});"
                 "arguments[0].click();", el)
             print(f"   🏁 Fin d'activité : clic « {label} »")
+            if isinstance(sys.stdout, _LogTee):
+                _share_report("session", {"langue": self.langue,
+                                          "journal": sys.stdout.recent()})
             if "module" in label.lower():
                 # Fin de MODULE : le site rejoue une animation / recharge le
                 # parcours. On attend 15 s SANS rien toucher (ni refresh, ni
