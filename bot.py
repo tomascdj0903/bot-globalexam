@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.01.2"
+BOT_VERSION = "2026.12.06.1"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -4989,8 +4989,15 @@ class HybridBot:
         # différent de Flash (vérifications, arbitrage…), on l'affiche en
         # clair entre crochets → facile à repérer/grep dans les logs.
         _exh = self.__dict__.setdefault("_aux_exhausted", {})
+        _cool = self.__dict__.setdefault("_aux_cooldown", {})
         if model_name and model_name != MODEL_NAME:
-            if _exh.get(model_name) == time.strftime("%Y-%m-%d"):
+            if _cool.get(model_name, 0) > time.time():
+                # Modèle d'appoint saturé il y a peu (timeout / « high
+                # demand ») → principal direct, sans perdre 90 s à chaque
+                # appel (vu le 06/12 : 16 fois gemini-3.8-flash).
+                model_name = None
+                active_label = MODEL_NAME
+            elif _exh.get(model_name) == time.strftime("%Y-%m-%d"):
                 # Quota du jour déjà épuisé sur ce modèle → principal direct
                 model_name = None
                 active_label = MODEL_NAME
@@ -5074,7 +5081,8 @@ class HybridBot:
                     # beaucoup de "thinking" interne et dépassaient 45s
                     # → 504. Plafond seulement : les appels rapides
                     # (QCM, drag) ne sont pas ralentis.
-                    request_options={"timeout": 90},
+                    request_options={"timeout": 90 if active_model is self.model
+                                     else 60},
                 )
                 # ── MESURE : tokens réellement consommés + coût estimé ──
                 # usage_metadata est renvoyé par l'API ; on cumule sur la
@@ -5176,18 +5184,39 @@ class HybridBot:
                     # gemini-3.8-flash 4 × 90 s = 6 min perdues sur UNE
                     # question) → bascule tout de suite sur le principal.
                     if model_name and model_name != MODEL_NAME:
+                        _cool[model_name] = time.time() + 20 * 60
                         print(f"   ⏳ Timeout sur {active_label} → bascule "
-                              f"sur {MODEL_NAME}")
+                              f"sur {MODEL_NAME} (pause de ce modèle 20 min)")
                         model_name = None
                         active_label = MODEL_NAME
                         continue
                     print(f"   ⏳ Timeout/504 → backoff {wait}s")
                     time.sleep(wait)
                 elif any(kw in err for kw in ("500", "internal", "503",
-                                              "unavailable")):
+                                              "unavailable", "high demand")):
                     # Erreur serveur temporaire
+                    if model_name and model_name != MODEL_NAME:
+                        # Modèle d'appoint surchargé → principal tout de
+                        # suite, et pause de 20 min pour ce modèle.
+                        _cool[model_name] = time.time() + 20 * 60
+                        print(f"   ⏳ {active_label} surchargé → bascule sur "
+                              f"{MODEL_NAME} (pause de ce modèle 20 min)")
+                        model_name = None
+                        active_label = MODEL_NAME
+                        continue
                     time.sleep(3)
                 else:
+                    if model_name and model_name != MODEL_NAME and any(
+                            kw in err for kw in ("404", "not found",
+                                                 "400", "403")):
+                        # Modèle d'appoint refusé pour cette clé → plus
+                        # utilisé de la session, principal tout de suite.
+                        _cool[model_name] = time.time() + 24 * 3600
+                        print(f"   ⏳ {active_label} refusé → bascule sur "
+                              f"{MODEL_NAME}")
+                        model_name = None
+                        active_label = MODEL_NAME
+                        continue
                     # Autre erreur : petit backoff
                     time.sleep(1)
 
@@ -6226,14 +6255,24 @@ L'image jointe montre les {len(names)} options, numérotées de 1 à {len(names)
 JSON uniquement : {{"cible": "...", "images": ["1: ...", "2: ..."], "choix": 1}}"""
         # Clé AQ. (mode économe) : les questions d'IMAGES méritent le vrai
         # Flash (quota 20/j, ~1 question image par leçon) plutôt que Lite.
-        img_model = MODEL_NAME
-        if _REST_KEY:
-            img_model = next((n for n in _AQ_CHAIN if "lite" not in n),
-                             MODEL_NAME)
+        # Premier Flash « complet » encore disponible (pas épuisé ce jour,
+        # pas en pause après un timeout) : avant, si gemini-3.8-flash
+        # était saturé, on retombait sur Lite pour toutes les images
+        # (5 erreurs sur 19 images le 06/12, toutes sur Lite).
+        def _img_model():
+            if not _REST_KEY:
+                return MODEL_NAME
+            _today = time.strftime("%Y-%m-%d")
+            _exh = getattr(self, "_aux_exhausted", {}) or {}
+            _cool = getattr(self, "_aux_cooldown", {}) or {}
+            return next((n for n in _AQ_CHAIN if "lite" not in n
+                         and _exh.get(n) != _today
+                         and _cool.get(n, 0) <= time.time()), MODEL_NAME)
         votes = []
         for k in range(3):
             if k == 2 and len(set(votes)) <= 1:
                 break
+            img_model = _img_model()
             raw = self._call_gemini(prompt, board, max_retries=3,
                                     model_name=img_model)
             rj = self._extract_json(raw or "") or {}
