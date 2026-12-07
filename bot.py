@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.07.2"
+BOT_VERSION = "2026.12.07.3"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -12693,17 +12693,85 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
             if isinstance(sys.stdout, _LogTee):
                 _share_report("session", {"langue": self.langue,
                                           "journal": sys.stdout.recent()})
-            if "module" in label.lower():
-                # Fin de MODULE : le site rejoue une animation / recharge le
-                # parcours. On attend 15 s SANS rien toucher (ni refresh, ni
-                # clic) avant de chercher le module suivant.
-                print("   ⏳ Fin de module → attente 15 s (animation)")
-                time.sleep(15)
-                self.last_refresh_time = time.time()   # pas de refresh juste après
-                self._module_just_finished = True
+            self._final_reload(label)
             return True
         except WebDriverException:
             return False
+
+    # Boutons de FIN (pas « Next ») : après un clic dessus, rechargement de
+    # la page + attente de 20 s (demande de Tomas, 07/12).
+    _FINAL_RX = (r"^(finish|finish the (module|activity|test|exercise|lesson)"
+                 r"|move on to the next.*|terminer.*|see (your )?results"
+                 r"|voir (les |mes )?résultats|end (the )?(activity|test))$")
+
+    _JS_FINAL_WATCH = r"""
+        const rx = new RegExp(arguments[0], 'i');
+        if (!window.__botFinalWatch) {
+            window.__botFinalWatch = true;
+            const hook = ev => {
+                const b = ev.target && ev.target.closest &&
+                    ev.target.closest('button, a, [role=button]');
+                if (!b) return;
+                const t = (b.innerText || '').trim().replace(/\s+/g, ' ');
+                if (t && t.length < 60 && rx.test(t)) {
+                    try { sessionStorage.setItem('__botFinal',
+                        JSON.stringify({t: Date.now(), label: t})); } catch (e) {}
+                }
+            };
+            document.addEventListener('click', hook, true);
+            document.addEventListener('pointerup', hook, true);
+        }
+        let v = null;
+        try { v = sessionStorage.getItem('__botFinal');
+              sessionStorage.removeItem('__botFinal'); } catch (e) {}
+        return v;
+    """
+
+    def _after_final_button(self) -> bool:
+        """Un bouton de fin (Finish, Move on to the next, Finish the
+        module…) a été cliqué depuis le dernier cycle, par n'importe quel
+        chemin du bot → rechargement + attente 20 s."""
+        try:
+            raw = self.driver.execute_script(self._JS_FINAL_WATCH,
+                                             self._FINAL_RX)
+        except WebDriverException:
+            return False
+        if not raw:
+            return False
+        try:
+            info = json.loads(raw)
+        except ValueError:
+            return False
+        if time.time() * 1000 - float(info.get("t", 0)) > 120000:
+            return False                 # clic trop ancien → ignoré
+        self._final_reload(str(info.get("label", "")))
+        return True
+
+    def _final_reload(self, label: str) -> None:
+        print(f"   🏁 Bouton de fin « {label} » → rechargement de la page "
+              f"+ attente 20 s")
+        time.sleep(3)          # laisse le site enregistrer la fin
+        try:
+            self._install_fake_speech(force=True)
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            self.driver.refresh()
+        except WebDriverException as e:
+            print(f"   ⚠️ Rechargement échoué : {str(e)[:80]}")
+        time.sleep(20)
+        try:
+            self.driver.execute_script(
+                "try { sessionStorage.removeItem('__botFinal'); } catch (e) {}")
+        except WebDriverException:
+            pass
+        self.last_refresh_time = time.time()     # pas d'Auto-Refresh juste après
+        if "module" in label.lower():
+            self._module_just_finished = True
+        try:
+            self._activate_page()
+        except Exception:  # noqa: BLE001
+            pass
 
     def _quick_find_next(self):
         """Bouton Next / Suivant / Continue visible, en UN appel JS
@@ -13719,6 +13787,13 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                     consecutive_none = 0
                     continue
 
+                # --- Bouton de fin cliqué au cycle précédent → recharge ---
+                if self._after_final_button():
+                    self._clear_lesson_texts("fin d'activité")
+                    self._reset_state(full=True)
+                    consecutive_none = 0
+                    continue
+
                 self._scroll_bottom()
 
                 # --- Fin d'activité : « Finish the module » / « Move on to
@@ -13727,9 +13802,8 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                 # seulement le bouton de fin → navigation qui déraillait).
                 if self._click_end_of_activity():
                     self._clear_lesson_texts("fin d'activité")
-                    self._reset_state()
+                    self._reset_state(full=True)
                     consecutive_none = 0
-                    time.sleep(3)
                     continue
 
                 # --- Capture déterministe du transcript (PRIORITAIRE) ---
