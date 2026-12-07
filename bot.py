@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.06.2"
+BOT_VERSION = "2026.12.07.1"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -662,12 +662,22 @@ def _pc_name() -> str:
     return re.sub(r"[^\w-]", "_", n)[:60] or "PC"
 
 
-def _share_report(kind: str, fields: dict, capture: str | None = None) -> None:
-    """Envoie un rapport en arrière-plan (ne bloque jamais le bot)."""
+def _share_report(kind: str, fields: dict, capture: str | None = None,
+                  cleanup_dir: str | None = None) -> None:
+    """Envoie un rapport en arrière-plan (ne bloque jamais le bot).
+    cleanup_dir : dossier temporaire (capture) effacé après l'envoi."""
     if not _share_enabled():
         return
 
     def _send():
+        try:
+            _send_inner()
+        finally:
+            if cleanup_dir:
+                import shutil
+                shutil.rmtree(cleanup_dir, ignore_errors=True)
+
+    def _send_inner():
         import urllib.request
         hdr = {"apikey": SHARE_KEY, "Authorization": f"Bearer {SHARE_KEY}"}
         pc = _pc_name()
@@ -9521,7 +9531,16 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
         """Enregistre capture + contexte dans erreurs/<date>/ puis met le
         bot en pause jusqu'à ce que l'utilisateur clique « Reprendre »."""
         stamp = time.strftime("%Y-%m-%d_%H-%M-%S")
-        folder = os.path.join(_errors_dir(), stamp)
+        # Partage actif : rien n'est écrit dans erreurs/ sur le PC (le
+        # rapport part dans la base commune, la capture passe par un
+        # dossier temporaire effacé après l'envoi). Partage coupé
+        # (pas_de_partage.txt) : rapport local comme avant.
+        shared = _share_enabled()
+        if shared:
+            import tempfile
+            folder = tempfile.mkdtemp(prefix="botge_")
+        else:
+            folder = os.path.join(_errors_dir(), stamp)
         try:
             os.makedirs(folder, exist_ok=True)
             try:
@@ -9529,12 +9548,13 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                     os.path.join(folder, "capture.png"))
             except WebDriverException:
                 pass
-            try:
-                with open(os.path.join(folder, "page.html"), "w",
-                          encoding="utf-8") as f:
-                    f.write(self.driver.page_source)
-            except (WebDriverException, OSError):
-                pass
+            if not shared:
+                try:
+                    with open(os.path.join(folder, "page.html"), "w",
+                              encoding="utf-8") as f:
+                        f.write(self.driver.page_source)
+                except (WebDriverException, OSError):
+                    pass
             try:
                 url = self.driver.current_url
             except WebDriverException:
@@ -9557,27 +9577,30 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                 "=== TEXTE DE LA PAGE ===",
                 page_txt,
             ]
-            with open(os.path.join(folder, "contexte.txt"), "w",
-                      encoding="utf-8") as f:
-                f.write("\n".join(lines))
-            if isinstance(sys.stdout, _LogTee):
-                with open(os.path.join(folder, "journal.txt"), "w",
+            if not shared:
+                with open(os.path.join(folder, "contexte.txt"), "w",
                           encoding="utf-8") as f:
-                    f.write(sys.stdout.recent())
+                    f.write("\n".join(lines))
+                if isinstance(sys.stdout, _LogTee):
+                    with open(os.path.join(folder, "journal.txt"), "w",
+                              encoding="utf-8") as f:
+                        f.write(sys.stdout.recent())
             _share_report("erreur", {
                 "langue": self.langue, "url": url,
                 "type_exo": res.get("exercise_type") or res.get("type"),
                 "contexte": "\n".join(lines),
                 "journal": (sys.stdout.recent()
                             if isinstance(sys.stdout, _LogTee) else "")},
-                capture=os.path.join(folder, "capture.png"))
+                capture=os.path.join(folder, "capture.png"),
+                cleanup_dir=folder if shared else None)
         except OSError as e:
             print(f"   ⚠️ Rapport d'erreur non enregistré : {e}")
             return
 
         self.stats["errors"] = self.stats.get("errors", 0) + 1
         print(f"   ❌ Réponse FAUSSE détectée : « {feedback[:80]} »")
-        print(f"   📸 Rapport enregistré : erreurs/{stamp}")
+        print(f"   📤 Rapport envoyé dans la base commune ({stamp})"
+              if shared else f"   📸 Rapport enregistré : erreurs/{stamp}")
         if not DEBUG_PAUSE:
             print("   ↪ Mode debug désactivé → pas de pause, le bot continue")
             return
