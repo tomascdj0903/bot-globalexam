@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.07.1"
+BOT_VERSION = "2026.12.07.2"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -6269,11 +6269,75 @@ JSON UNIQUEMENT."""
     # =================================================================
     #  IMAGE CHOICE
     # =================================================================
+    def _answer_memo(self) -> dict:
+        if getattr(self, "_answer_memo_d", None) is None:
+            self._answer_memo_path = os.path.join(_project_dir(),
+                                                  "memoire_reponses.json")
+            try:
+                with open(self._answer_memo_path, encoding="utf-8") as f:
+                    self._answer_memo_d = json.load(f)
+            except (OSError, ValueError):
+                self._answer_memo_d = {}
+        return self._answer_memo_d
+
+    def _memo_url(self) -> str:
+        """Adresse de la question, sans « /correction » ni paramètres."""
+        try:
+            u = self.driver.current_url.split("?")[0]
+        except WebDriverException:
+            return ""
+        return re.sub(r"/correction/?$", "", u)
+
+    def _memo_record(self, wrong) -> None:
+        """Après le verdict : retient la réponse (juste / fausse) de la
+        question d'images qu'on vient de valider."""
+        pend = getattr(self, "_memo_pending", None)
+        self._memo_pending = None
+        if not pend:
+            return
+        kind = getattr(self, "_last_verdict_kind", "")
+        if not wrong and kind != "good":
+            return                      # verdict non reconnu → rien
+        key, ans, url0 = pend
+        if url0 and not self._memo_url().startswith(url0):
+            return                      # autre question validée entre-temps
+        memo = self._answer_memo()
+        ent = memo.setdefault(key, {})
+        if wrong:
+            if ans not in ent.setdefault("bad", []):
+                ent["bad"].append(ans)
+            if ent.get("good") == ans:
+                ent.pop("good", None)
+        else:
+            ent["good"] = ans
+        try:
+            with open(self._answer_memo_path, "w", encoding="utf-8") as f:
+                json.dump(memo, f, ensure_ascii=False)
+        except OSError:
+            pass
+
     def _solve_image_radio(self, page_text: str, names: list) -> dict | None:
         """QCM à images : télécharge CHAQUE image d'option, les assemble
         côte à côte avec un grand numéro, et demande à Flash (avec les
         textes de la leçon) laquelle correspond. 2 avis indépendants ;
         s'ils divergent, un 3e départage."""
+        # Mémoire des réponses (même question refaite dans une autre
+        # activité : vu le 07/12, M1-S4 juste à 23 h 28 puis faux à 1 h 12).
+        memo = self._answer_memo()
+        mkey = "img|" + "|".join(sorted(n.strip() for n in names))
+        ent = memo.get(mkey, {})
+        self._memo_pending = None
+        if ent.get("good") in names:
+            print(f"   🧠 Question déjà réussie → même réponse "
+                  f"({ent['good']})")
+            self._memo_pending = (mkey, ent["good"], self._memo_url())
+            return {"exercise_type": "qcm", "actions": [ent["good"]]}
+        bad = [n for n in ent.get("bad", []) if n in names]
+        left = [n for n in names if n not in bad]
+        if bad and len(left) == 1:
+            print(f"   🧠 Autres images déjà jugées fausses → {left[0]}")
+            self._memo_pending = (mkey, left[0], self._memo_url())
+            return {"exercise_type": "qcm", "actions": [left[0]]}
         try:
             srcs = self.driver.execute_script("""
                 const out = {};
@@ -6330,6 +6394,12 @@ L'image jointe montre les {len(names)} options, numérotées de 1 à {len(names)
 3) Choisis celle qui illustre le MIEUX ce mot/cette phrase (sens littéral et, s'il y en a, ce que disent les textes de la leçon).
 
 JSON uniquement : {{"cible": "...", "images": ["1: ...", "2: ..."], "choix": 1}}"""
+        if bad:
+            nums = ", ".join(str(names.index(b) + 1) for b in bad)
+            prompt += (f"\n\nATTENTION : image(s) n° {nums} DÉJÀ essayée(s) "
+                       f"sur cette question et jugée(s) FAUSSE(S) par le "
+                       f"site → choisis une AUTRE image.")
+            print(f"   🧠 Image(s) déjà jugée(s) fausse(s) : n° {nums}")
         # Clé AQ. (mode économe) : les questions d'IMAGES méritent le vrai
         # Flash (quota 20/j, ~1 question image par leçon) plutôt que Lite.
         # Premier Flash « complet » encore disponible (pas épuisé ce jour,
@@ -6357,7 +6427,7 @@ JSON uniquement : {{"cible": "...", "images": ["1: ...", "2: ..."], "choix": 1}}
                 v = int(str(rj.get("choix", "")).strip())
             except ValueError:
                 v = None
-            if v and 1 <= v <= len(names):
+            if v and 1 <= v <= len(names) and names[v - 1] not in bad:
                 votes.append(v)
                 print(f"   🖼️ Avis {k + 1} : image {v} — cible « "
                       f"{str(rj.get('cible', ''))[:50]} »")
@@ -6365,6 +6435,7 @@ JSON uniquement : {{"cible": "...", "images": ["1: ...", "2: ..."], "choix": 1}}
             return None
         best = max(set(votes), key=votes.count)
         print(f"   🖼️ QCM image → n°{best} ({names[best - 1]})")
+        self._memo_pending = (mkey, names[best - 1], self._memo_url())
         return {"exercise_type": "qcm", "actions": [names[best - 1]]}
 
     def _solve_image_choice(
@@ -9511,6 +9582,7 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
         if kind == "none":
             time.sleep(1.2)  # le feedback peut arriver un peu après
             kind, text, samples = self._read_verdict()
+        self._last_verdict_kind = kind
         if kind == "bad":
             print(f"   🧾 Verdict : ❌ faux (« {text[:60]} »)")
             return text.replace("\n", " ")[:200]
@@ -12964,6 +13036,7 @@ INTERDIT : omettre un élément, ajouter un élément hors-stock, mettre "skip" 
                     break
                 time.sleep(1)
             wrong = self._detect_wrong_answer()
+            self._memo_record(wrong)
             if wrong:
                 self._report_wrong_answer(
                     wrong, getattr(self, "_last_res", None) or {},
