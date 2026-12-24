@@ -67,7 +67,7 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.07.3"
+BOT_VERSION = "2026.12.24.1"
 
 # Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
 # fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
@@ -643,8 +643,8 @@ def _prune_old_reports(keep_errors: int = 40, keep_diag: int = 12) -> None:
 # Clé PUBLIQUE en écriture seule : impossible de lire, modifier ou effacer
 # les rapports avec elle. Pour couper l'envoi : créer un fichier
 # « pas_de_partage.txt » dans le dossier du bot.
-SHARE_URL = "https://vnnmagstargwettizywm.supabase.co"
-SHARE_KEY = "sb_publishable_GVs-HwWxbzwIn_yj2s3GOg_fXKRixk-"
+SHARE_URL = "https://hbrxznveswjaegnlmwab.supabase.co"
+SHARE_KEY = "sb_publishable_TaQZo4uVgaq_eEZkHc2BJg_6aexgAP0"
 _SECRET_RX = re.compile(
     r"AIza[\w-]{20,}|AQ\.[\w.-]{20,}|sb_(?:secret|publishable)_[\w-]+|"
     r"sk-[\w-]{20,}|eyJ[\w-]{10,}\.[\w-]{10,}\.[\w-]+|"
