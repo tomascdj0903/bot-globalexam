@@ -44,13 +44,14 @@ echo.
 %PY% -m PyInstaller --noconfirm --clean globalexam_bot.spec
 if errorlevel 1 goto :build_error
 if not exist "dist\BotGlobalExam.exe" goto :build_error
+rem L'ancien exe pouvait contenir une cle API : on ne le garde pas.
+del /q "dist\BotGlobalExam_ancien.exe" >nul 2>&1
 
 echo.
 echo ============================================================
 echo    TERMINE ! Le nouvel exe est ici :
 echo    %CD%\dist\BotGlobalExam.exe
 echo ============================================================
-if exist "dist\BotGlobalExam_ancien.exe" echo    Version precedente gardee : dist\BotGlobalExam_ancien.exe
 echo.
 explorer "%CD%\dist"
 pause

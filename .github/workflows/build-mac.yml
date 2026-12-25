@@ -41,8 +41,8 @@ jobs:
 
       - name: Construction de l'app
         run: |
-          # Pas de clé dans l'app publique : « Clé fournie » indisponible,
-          # la clé perso est saisie une fois puis mémorisée.
+          # Aucune clé dans l'app : la clé perso est saisie une fois puis
+          # mémorisée.
           python -m PyInstaller --clean --noconfirm globalexam_bot_mac.spec
           test -d dist/BotGlobalExam.app
 

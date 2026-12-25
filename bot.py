@@ -67,24 +67,13 @@ except ImportError:
 # CONFIGURATION
 # =====================================================================
 # Version du bot (comparée à version.txt sur GitHub pour la mise à jour auto)
-BOT_VERSION = "2026.12.24.1"
+BOT_VERSION = "2026.12.25.1"
 
-# Clé Gemini : fournie par le launcher (« Clé fournie » = cle_fournie.py,
-# fichier PRIVÉ non publié sur GitHub ; ou la clé perso de l'utilisateur).
+# Clé Gemini : la clé PERSO de l'utilisateur, saisie dans le launcher.
+# Aucune clé n'est livrée avec le bot (« Clé fournie » retirée le 25/12/2026).
 API_KEYS = [
     "",
 ]
-_CF = ""
-try:
-    from cle_fournie import CLE_FOURNIE as _CF
-    API_KEYS[0] = _CF
-except Exception:  # noqa: BLE001
-    pass
-# « Clé fournie » : modèles un cran au-dessus de 2.5 (le plus d'erreurs
-# venait de 2.5 Flash). Testé : 3.5 Flash répond juste là où 2.5 se
-# trompait. Les clés perso gardent le comportement d'origine.
-PROVIDED_MODEL      = "gemini-3.5-flash"
-PROVIDED_MODEL_LITE = "gemini-3.5-flash-lite"
 MODEL_NAME      = "gemini-2.5-flash"
 # Modèle MOINS CHER utilisé UNIQUEMENT pour l'arbitrage (quand la passe A
 # et la passe B divergent). ~3× moins cher en entrée et ~6× en sortie que
@@ -558,7 +547,7 @@ def _pick_available_models(key: str) -> None:
             print("   💳 Google refuse : « crédits prépayés épuisés » sur le "
                   "projet de cette clé (projet FACTURÉ). Pour le gratuit, "
                   "crée la clé dans un projet SANS facturation, ou recharge "
-                  "des crédits, ou utilise « Clé fournie ».")
+                  "des crédits.")
         else:
             print("   ❌ Aucun modèle Gemini utilisable avec cette clé.")
         raise RuntimeError("aucun modèle utilisable")
@@ -2295,13 +2284,11 @@ class HybridBot:
         global MODEL_NAME, MODEL_ARBITRAGE, MODEL_VERIF_TEXT
         global MODEL_VERIF_QCM, MODEL_EASY
         key = API_KEYS[0].strip()
-        if key and _CF and key == str(_CF).strip():
-            MODEL_NAME = MODEL_VERIF_TEXT = PROVIDED_MODEL
-            MODEL_ARBITRAGE = MODEL_VERIF_QCM = MODEL_EASY = PROVIDED_MODEL_LITE
         print(f"   🔍 Connexion à {MODEL_NAME}...")
         if not key:
-            print("❌ Aucune clé Gemini : cette version n'a pas de « Clé "
-                  "fournie ». Choisis « Ma propre clé » et colle ta clé.")
+            print("❌ Aucune clé Gemini : la « Clé fournie » n'existe plus. "
+                  "Choisis « Ma propre clé » et colle ta clé (gratuite sur "
+                  "aistudio.google.com/apikey).")
             sys.exit(1)
         # Plusieurs façons d'envoyer la clé : les anciennes clés « AIza… »
         # passent partout ; les nouvelles clés « AQ.… » de Google AI Studio
@@ -2397,7 +2384,7 @@ class HybridBot:
                   "console.cloud.google.com → APIs & Services → Credentials "
                   "→ Create credentials → API key (clé « AIza… », active "
                   "l'API « Generative Language » sur le projet) ; 2) ou "
-                  "choisis « Clé fournie ».")
+                  "crée une nouvelle clé dans un autre projet Google.")
         print("❌ Clé API invalide ou modèle indisponible.")
         sys.exit(1)
 
@@ -5245,8 +5232,7 @@ class HybridBot:
                             continue
                         print("   ⛔ Quota GRATUIT du jour épuisé sur tous "
                               "les modèles (remis à zéro vers 9 h, heure de "
-                              "Paris). Arrête le bot ou passe sur « Clé "
-                              "fournie ».")
+                              "Paris). Arrête le bot et relance-le après.")
                     print("   ⏸️  Quota atteint → attente 60s")
                     time.sleep(60)
                 elif any(kw in err for kw in ("504", "deadline", "timed out",

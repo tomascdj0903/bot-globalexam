@@ -30,7 +30,7 @@ for pkg in ("wordfreq", "spellchecker", "google.generativeai", "selenium"):
         print(f"[spec] collect_all({pkg}) a échoué : {e}")
 
 # Le moteur, importé dynamiquement par le launcher
-hiddenimports += ["bot", "cle_fournie", "google.oauth2.credentials", "google.auth.credentials"]
+hiddenimports += ["bot", "google.oauth2.credentials", "google.auth.credentials"]
 
 
 a = Analysis(
@@ -42,7 +42,7 @@ a = Analysis(
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
-    excludes=[],
+    excludes=["cle_fournie"],   # jamais de clé dans l'exe
     noarchive=False,
 )
 

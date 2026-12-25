@@ -12,7 +12,7 @@ L'utilisateur choisit :
   2. la durée de travail (30 min, 1 h, 1 h 30, 2 h, durée perso ou
      Illimité). À la fin du temps, le bot TERMINE l'exercice en cours,
      puis ferme Chrome et l'application,
-  3. la clé API Gemini (clé fournie, ou sa propre clé),
+  3. sa propre clé API Gemini,
 puis clique « Démarrer ».
 
 Le launcher ouvre Chrome (port de debug + profil DÉDIÉ, pour garder la
@@ -721,14 +721,6 @@ LOG_DETAIL_MARKERS = (
 # =====================================================================
 #  UTILITAIRES (hors GUI)
 # =====================================================================
-def _has_provided_key() -> bool:
-    try:
-        from cle_fournie import CLE_FOURNIE  # noqa: F401
-        return bool(str(CLE_FOURNIE).strip())
-    except Exception:  # noqa: BLE001
-        return False
-
-
 def find_chrome() -> str | None:
     """Retourne le chemin de l'exécutable Chrome, ou None si introuvable."""
     for name in ("chrome", "google-chrome", "chrome.exe"):
@@ -1050,10 +1042,6 @@ class LauncherApp:
 
         cfg = load_config()
         self.lang_code = cfg.get("langue", "en")
-        self.key_mode = cfg.get("key_mode", "fournie")
-        # App sans « Clé fournie » (version Mac publique) → clé perso.
-        if not _has_provided_key():
-            self.key_mode = "perso"
         self.debug_mode = bool(cfg.get("debug", False))
         self.bot_module = None
         try:
@@ -1265,19 +1253,6 @@ class LauncherApp:
         # Clé API
         kc = self._card(side, "Clé API Gemini")
         kc.pack(fill="x", pady=(0, gap))
-        kg = tk.Frame(kc.inner, bg=C["card"])
-        kg.pack(fill="x")
-        self.key_btns = {}
-        for i, (mode, label) in enumerate((("fournie", "Clé fournie"),
-                                           ("perso", "Ma propre clé"))):
-            b = RoundButton(kg, label, kind="chip", height=self.px(34),
-                            font=self.F["chip"], radius=self.px(9),
-                            command=lambda m=mode: self._select_key_mode(m))
-            b.grid(row=0, column=i, sticky="ew",
-                   padx=(0 if i == 0 else self.px(6), 0))
-            self.key_btns[mode] = b
-        kg.grid_columnconfigure(0, weight=1, uniform="key")
-        kg.grid_columnconfigure(1, weight=1, uniform="key")
         self.key_row = tk.Frame(kc.inner, bg=C["card2"], highlightthickness=1,
                                 highlightbackground=C["border"],
                                 highlightcolor=C["accent"])
@@ -1295,7 +1270,12 @@ class LauncherApp:
                             cursor="hand2")
         self.eye.pack(side="right", padx=(0, self.px(10)))
         self.eye.bind("<Button-1>", lambda _e: self._toggle_key_visible())
-        self.key_hint = tk.Label(kc.inner, text="", bg=C["card"],
+        self.key_row.pack(fill="x")
+        self.key_hint = tk.Label(kc.inner,
+                                 text="Colle ta clé Gemini (gratuite sur "
+                                      "aistudio.google.com/apikey, elle "
+                                      "commence par « AIza » ou « AQ. »).",
+                                 bg=C["card"],
                                  fg=C["muted"], font=self.F["small"],
                                  justify="left", anchor="w",
                                  wraplength=self.px(300))
@@ -1423,7 +1403,6 @@ class LauncherApp:
         # État initial
         self._select_lang(self.lang_code if self.lang_code in dict(LANGUES)
                           else "en")
-        self._select_key_mode(self.key_mode)
         self._select_debug(self.debug_mode)
         if any(m == self.duration_min for m, _ in DURATIONS):
             self._select_duration(self.duration_min)
@@ -1459,29 +1438,6 @@ class LauncherApp:
         if cfg.get("debug") != self.debug_mode:
             cfg["debug"] = self.debug_mode
             save_config(cfg)
-
-    def _select_key_mode(self, mode: str) -> None:
-        if self.phase not in ("idle",):
-            return
-        if mode == "fournie" and not _has_provided_key():
-            messagebox.showinfo(
-                "Clé fournie indisponible",
-                "Cette version n'inclut pas de clé fournie.\n"
-                "Colle ta propre clé Gemini (gratuite sur AI Studio).")
-            mode = "perso"
-        self.key_mode = mode if mode in ("fournie", "perso") else "fournie"
-        for m, b in self.key_btns.items():
-            b.set(kind="chip_on" if m == self.key_mode else "chip")
-        if self.key_mode == "perso":
-            self.key_row.pack(fill="x", pady=(self.px(10), 0),
-                              before=self.key_hint)
-            self.key_hint.configure(
-                text="Colle ta clé Gemini (gratuite sur AI Studio, "
-                     "elle commence par « AIza » ou « AQ. »).")
-        else:
-            self.key_row.pack_forget()
-            self.key_hint.configure(
-                text="Utilise la clé intégrée, facturée 2 €/h (réglé à part).")
 
     def _toggle_key_visible(self) -> None:
         hidden = self.key_entry.cget("show") == "•"
@@ -1557,7 +1513,7 @@ class LauncherApp:
         self.pill.set(text, C[color])
         p, s = self.primary, self.secondary
         locked = phase != "idle"
-        for b in list(self.lang_btns.values()) + list(self.key_btns.values()):
+        for b in self.lang_btns.values():
             b.set(enabled=not locked or b.kind == "chip_on")
         self.key_entry.configure(state="disabled" if locked else "normal")
         dur_ok = self._duration_editable()
@@ -1653,38 +1609,37 @@ class LauncherApp:
     # ----------------------------------------------------------------
     def _on_start(self) -> None:
         api_key = self.key_entry.get().strip()
-        if self.key_mode == "perso":
-            if not api_key:
-                messagebox.showwarning(
-                    "Clé manquante",
-                    "Tu as choisi « Ma propre clé » mais le champ est vide.\n"
-                    "Colle ta clé Gemini, ou choisis « Clé fournie ».")
+        if not api_key:
+            messagebox.showwarning(
+                "Clé manquante",
+                "Colle ta clé Gemini avant de démarrer.\n"
+                "Tu peux en créer une gratuitement sur "
+                "aistudio.google.com/apikey")
+            return
+        api_key = "".join(api_key.split())   # espaces collés par erreur
+        if not api_key.startswith(("AIza", "AQ.")):
+            if not messagebox.askyesno(
+                    "Clé inhabituelle",
+                    "Cette clé ne ressemble pas à une clé Gemini "
+                    "(elles commencent par « AIza » ou « AQ. »).\n"
+                    "Lancer quand même ?"):
                 return
-            api_key = "".join(api_key.split())   # espaces collés par erreur
-            if not api_key.startswith(("AIza", "AQ.")):
-                if not messagebox.askyesno(
-                        "Clé inhabituelle",
-                        "Cette clé ne ressemble pas à une clé Gemini "
-                        "(elles commencent par « AIza » ou « AQ. »).\n"
-                        "Lancer quand même ?"):
-                    return
         save_config({
-            "key_mode": self.key_mode,
-            "api_key": api_key if self.key_mode == "perso" else "",
+            "api_key": api_key,
             "langue": self.lang_code,
             "duree_min": self.duration_min,
             "debug": self.debug_mode,
         })
         self._set_phase("launching")
         threading.Thread(target=self._run_everything,
-                         args=(self.key_mode, api_key, self.lang_code),
+                         args=(api_key, self.lang_code),
                          daemon=True).start()
 
     def _ui(self, fn, *args) -> None:
         """Exécute fn dans le thread de l'interface (thread-safe)."""
         self.root.after(0, lambda: fn(*args))
 
-    def _run_everything(self, key_mode: str, api_key: str, lang: str) -> None:
+    def _run_everything(self, api_key: str, lang: str) -> None:
         chrome = find_chrome()
         if not chrome:
             self._log("❌ Chrome introuvable. Installe Google Chrome, "
@@ -1744,11 +1699,8 @@ class LauncherApp:
         if hasattr(bot, "ON_AUTO_PAUSE"):
             bot.ON_AUTO_PAUSE = _on_auto_pause
 
-        if key_mode == "perso":
-            bot.API_KEYS[0] = api_key
-            self._log("🔑 Clé personnelle utilisée.")
-        else:
-            self._log("🔑 Clé fournie utilisée (facturée 2 €/h, à part).")
+        bot.API_KEYS[0] = api_key
+        self._log("🔑 Clé personnelle utilisée.")
 
         # Démarre EN PAUSE : le bot se connecte à Chrome puis attend
         # « Commencer ».
